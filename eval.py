@@ -49,7 +49,7 @@ def evaluation(env, model, render_last, eval_num=100):
 
 
 if __name__ == "__main__":
-    model_path = "models/sample_model/best"  # Change path name to load different models
+    model_path = "./models/11020320/best.zip"  # Change path name to load different models
     env = gym.make('2048-eval')
 
     ### Load model with SB3
@@ -70,6 +70,7 @@ if __name__ == "__main__":
     if model is None:
         raise ValueError(f"Could not load model from {model_path} with any of the available algorithms")
     
+    print(f"Successfully loaded model using PPO")
     eval_num = 100
     score, highest = evaluation(env, model, False, eval_num)
 

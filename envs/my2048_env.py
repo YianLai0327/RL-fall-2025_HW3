@@ -57,6 +57,7 @@ class My2048Env(gym.Env):
 
         # Foul counts for illegal moves
         self.foul_count = 0
+        self.max_foul_count = 5
 
         # Members for gym implementation
         self.action_space = spaces.Discrete(4)
@@ -65,7 +66,7 @@ class My2048Env(gym.Env):
         self.observation_space = spaces.Box(0, 1, (layers, self.w, self.h), dtype=int)
         
         # TODO: Set negative reward (penalty) for illegal moves (optional)
-        self.set_illegal_move_reward(0.)
+        self.set_illegal_move_reward(-5.0)
         
         self.set_max_tile(None)
 
@@ -109,29 +110,102 @@ class My2048Env(gym.Env):
         }
         try:
             # assert info['illegal_move'] == False
-            pre_state = self.Matrix.copy()
+            pre_matrix = self.Matrix.copy()
+            pre_highest = self.highest()
+            pre_empty = np.count_nonzero(pre_matrix == 0)
+
             score = float(self.move(action))
             self.score += score
             assert score <= 2**(self.w*self.h)
+            
+            # reward = float(score)
+
+            self.foul_count = 0
+
+            # # # TODO: Add reward according to weighted states (optional)
+            # # weight = np.array([
+            # #         [0  , 0  , 0  , 0  ],
+            # #         [0  , 0  , 0  , 0  ],
+            # #         [0  , 0  , 0  , 0  ],
+            # #         [0  , 0  , 0  , 0  ]])
+            # # reward += 0
+
+            # num_empties = np.count_nonzero(self.Matrix == 0)
+            # reward += num_empties * 3.0
+
+            # monotonicity_score = 0
+            # monotonicity_score = self._calculate_monotonicity()
+            # reward += monotonicity_score * 2.0
+
+            # highest_tile = self.highest()
+            # corner_bonus = self._calculate_corner_bonus(highest_tile)
+            # reward += corner_bonus * 0.5
+
+            # smoothness_score = self._calculate_smoothness()
+            # reward += smoothness_score * 0.5
+
+            # merge_bonus = score * 0.3
+            # reward += merge_bonus
+
+            # if highest_tile >= 512:
+            #     reward += np.log2(highest_tile) * 3.0
+
+            # if highest_tile > pre_highest:
+            #     reward += highest_tile * 1.0
+
+            # if num_empties < pre_empty - 1:
+            #     reward -= 3.0
+            
+            score_gain = float(score)
+            reward = 0.0
+            if score_gain > 0:
+                reward += np.log2(score_gain) * 2.0 
+            else:
+                reward += 0.1
+
+            post_matrix = self.Matrix.copy()
+            num_empties = np.count_nonzero(post_matrix == 0)
+            num_empties = np.count_nonzero(self.Matrix == 0)
+            reward += max(0, num_empties - pre_empty) * 3.0
+
+            smoothness_score = self._calculate_smoothness()  
+            mono_score = self._snake_monotonicity()       
+            reward += 0.5 * smoothness_score + 2.0 * mono_score
+
             self.add_tile()
             done = self.isend()
-            reward = float(score)
 
-            # TODO: Add reward according to weighted states (optional)
-            weight = np.array([
-                    [0  , 0  , 0  , 0  ],
-                    [0  , 0  , 0  , 0  ],
-                    [0  , 0  , 0  , 0  ],
-                    [0  , 0  , 0  , 0  ]])
-            reward += 0
-            
+            highest_tile = self.highest()
+            if highest_tile > pre_highest:
+                if pre_highest > 0:
+                    reward += 10.0 * (np.log2(highest_tile) - np.log2(pre_highest))
+                else:
+                    reward += 10.0 * np.log2(highest_tile)
+
+            if self.Matrix[3,3] == highest_tile:
+                reward += 2.0
+            elif highest_tile in [self.Matrix[3,0], self.Matrix[0,3], self.Matrix[0,0]]:
+                reward += 1.0
+
+            if done:
+                reward -= max(5.0, 15.0 - np.log2(self.highest() + 1))
+
         except IllegalMove:
             logging.debug("Illegal move")
             info['illegal_move'] = True
-            reward = self.illegal_move_reward
+            # reward = self.illegal_move_reward
+            # reward = -10.0 * np.log2(self.highest() + 2)
+            reward = 0
+            self.foul_count += 1
+
+            # max_tile = self.highest() if self.max_tile is not None else float('inf')
 
             # TODO: Modify this part for the agent to have a chance to explore other actions (optional)
-            done = True
+            if self.foul_count >= self.max_foul_count:
+                done = True
+            else:
+                done = False
+            # done = False
 
         truncate = False
         info['highest'] = self.highest()
@@ -139,6 +213,91 @@ class My2048Env(gym.Env):
 
         # Return observation (board state), reward, done, truncate and info dict
         return stack(self.Matrix), reward, done, truncate, info
+
+    def _calculate_monotonicity(self):
+        """Calculate how monotonic the board is (higher is better)"""
+        monotonicity_score = 0
+        
+        # Check rows
+        for i in range(4):
+            # Check if row is increasing or decreasing
+            increasing = sum(1 for j in range(3) if self.Matrix[i, j] <= self.Matrix[i, j+1])
+            decreasing = sum(1 for j in range(3) if self.Matrix[i, j] >= self.Matrix[i, j+1])
+            monotonicity_score += max(increasing, decreasing)
+        
+        # Check columns
+        for j in range(4):
+            increasing = sum(1 for i in range(3) if self.Matrix[i, j] <= self.Matrix[i+1, j])
+            decreasing = sum(1 for i in range(3) if self.Matrix[i, j] >= self.Matrix[i+1, j])
+            monotonicity_score += max(increasing, decreasing)
+        
+        return monotonicity_score
+
+    def _snake_monotonicity(self):
+        """Calculate snake-like monotonicity score (higher is better)"""
+        path = []
+        for i in range(4):
+            row = self.Matrix[i, :]
+            if i % 2 == 0:
+                seq = row
+            else:
+                seq = row[::-1]
+            path.extend(seq.tolist())
+
+        logs = []
+        for v in path:
+            if v <= 0:
+                logs.append(0.0)
+            else:
+                logs.append(float(np.log2(v)))
+
+        score = 0.0
+        for a, b in zip(logs[:-1], logs[1:]):
+            score -= abs(b - a)
+        return -score  # >= 0
+
+    def _calculate_corner_bonus(self, highest_tile):
+        """Reward for keeping highest tile in corner"""
+        corners = [
+            self.Matrix[0, 0],
+            self.Matrix[0, 3],
+            self.Matrix[3, 0],
+            self.Matrix[3, 3]
+        ]
+
+        max_pos = np.unravel_index(np.argmax(self.Matrix), self.Matrix.shape)
+        
+        # Bottom-right corner preferred
+        if self.Matrix[3, 3] == highest_tile:
+            return highest_tile * 1.0
+        elif self.Matrix[3, 0] == highest_tile:
+            return highest_tile * 0.5
+        elif highest_tile in corners:
+            return highest_tile * 0.3
+        elif max_pos[0] == 3 or max_pos[1] == 3:
+            return highest_tile * 0.1
+        return 0
+
+    def _calculate_smoothness(self):
+        """Reward for having similar adjacent tiles"""
+        smoothness = 0
+        
+        for i in range(4):
+            for j in range(4):
+                if self.Matrix[i, j] != 0:
+                    value = np.log2(self.Matrix[i, j])
+                    
+                    # Check right neighbor
+                    if j < 3 and self.Matrix[i, j+1] != 0:
+                        target = np.log2(self.Matrix[i, j+1])
+                        smoothness -= abs(value - target)
+                    
+                    # Check down neighbor
+                    if i < 3 and self.Matrix[i+1, j] != 0:
+                        target = np.log2(self.Matrix[i+1, j])
+                        smoothness -= abs(value - target)
+        
+        return smoothness
 
     def reset(self, seed=None, options=None):
         self.seed(seed=seed)
